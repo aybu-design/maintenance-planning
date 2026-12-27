@@ -1,0 +1,6 @@
+numpy
+pandas
+openpyxl
+scipy>=1.9
+matplotlib
+streamlit>=1.30
