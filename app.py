@@ -7,8 +7,11 @@ Run:
 
 All calculations live in bakim_planlayici.py and the modules next to it; this file only builds the screen.
 Layout: section selector and inputs in the left sidebar, results (metric cards, charts, tables) on the right.
-The Scenarios, Replacement and Capacity sections read bakim_ciktilari.xlsx (created by senaryo_calistir.py).
+The "Gülhane case study" section runs the same screens on the real device list of the hospital
+(gulhane_veri.py builds that fleet; past maintenance records and failures are synthetic).
 """
+import re
+import time
 from datetime import timedelta
 from io import BytesIO
 
@@ -18,9 +21,9 @@ import streamlit as st
 import ariza_sim as ariza
 import bakim_planlayici as bp
 import gulhane_vaka as gv
+import gulhane_veri as gz
 import hasta_yonlendirme as hy
 import parca_modeli as pm
-import sim_grafik as sg
 import simulasyon as sim
 import takip as tk
 import tarih_saat as ts
@@ -32,33 +35,40 @@ st.markdown("""
 .block-container {padding-top: 2.2rem; padding-bottom: 2rem; max-width: 1500px;}
 div[data-testid="stMetric"] {background: #F4F7FB; border: 1px solid #DCE4EF; border-radius: 10px; padding: 14px 18px;}
 div[data-testid="stMetricLabel"] p {font-size: 0.82rem; color: #51607A;}
-div[data-testid="stMetricValue"] {font-size: 1.75rem; color: #123F78;}
+div[data-testid="stMetricValue"] {font-size: 1.35rem; color: #123F78;}
+div[data-testid="stMetricValue"] > div {white-space: normal !important; overflow: visible !important;
+    text-overflow: clip !important; line-height: 1.2;}
 section[data-testid="stSidebar"] {background: #F8FAFC;}
 h1 {font-size: 2rem !important; color: #123F78;}
 h3 {color: #123F78;}
 </style>
 """, unsafe_allow_html=True)
 
-# ------------------------------------------------------------------ data and helpers
 EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 TIER_COLORS = ["#A9CDF2", "#6AA7E8", "#257DE0", "#123F78"]
+TR_CHARS = re.compile("[ığüşöçİĞÜŞÖÇ]")
 
 
 @st.cache_resource
-def load_data():
+def load_example():
     return bp.Veri()
 
 
-@st.cache_data
-def load_outputs():
-    f = bp.KLASOR / "bakim_ciktilari.xlsx"
-    return pd.read_excel(f, sheet_name=None) if f.exists() else None
+@st.cache_resource
+def load_gulhane():
+    return gz.kur(load_example())
 
 
-veri = load_data()
-outputs = load_outputs()
+def get_veri(case):
+    return load_gulhane() if case else load_example()
 
-CENTERS = {"M1": "Gülhane Training Hospital", "M2": "Private dialysis center", "M3": "Rural state hospital"}
+
+# ------------------------------------------------------------------ English labels for stored Turkish values
+CENTERS = {"M1": "Large state hospital (example)", "M2": "Private dialysis center", "M3": "Rural state hospital",
+           "G1": "Gülhane Training Hospital"}
+SCENARIOS = {"S0": "S0 (Base case: each center's own usage)", "S1": "S1 (Low usage)",
+             "S2": "S2 (Medium usage, about 2 shifts)", "S3": "S3 (High usage, about 3 shifts)",
+             "S4": "S4 (Seasonal peak: higher usage from June to August)"}
 STATUS = {"Gecikmiş": "Overdue", "Bu hafta": "This week", "Yaklaşan": "Upcoming", "Planlı": "Planned",
           "Bugün": "Today", "Yaklaşıyor": "Approaching"}
 FIRST = {"takvim": "calendar", "saat": "hours"}
@@ -67,7 +77,9 @@ DECISION = {"Yenileme önerilir": "Replacement recommended", "Bakıma devam": "K
             "Yaş sınırının altında": "Below age limit"}
 CONFIDENCE = {"yüksek": "high", "orta": "medium", "düşük": "low"}
 TASKS = {
-    "A kademesi işleri": "Tier A tasks", "B kademesi işleri": "Tier B tasks", "C kademesi işleri": "Tier C tasks",
+    "A kademesi işleri": "Tier A routine work (assumed, no published task list)",
+    "B kademesi işleri": "Tier B routine work (assumed, no published task list)",
+    "C kademesi işleri": "Tier C routine work (assumed, no published task list)",
     "Altı aylık önleyici bakım: filtre ve O-ring [mekanik]": "Six-monthly preventive maintenance: filter and O-ring [mechanical]",
     "Filtre ve O-ring değişimi [mekanik]": "Filter and O-ring replacement [mechanical]",
     "Güvenlik kontrolü ve önleyici bakım [elektrik, kalibrasyon, mekanik]":
@@ -78,14 +90,14 @@ TASKS = {
         "Technical safety check and preventive maintenance [electrical, calibration, mechanical]",
     "Teknik güvenlik kontrolü (TGK) ve önleyici bakım, 24 ay aralığı [elektrik, kalibrasyon, mekanik]":
         "Technical safety check and preventive maintenance, 24-month interval [electrical, calibration, mechanical]",
-    "elektrik güvenliği [elektrik]": "electrical safety [electrical]",
-    "elektrik güvenliği ölçümü [elektrik]": "electrical safety measurement [electrical]",
-    "kalibrasyon [kalibrasyon]": "calibration [calibration]",
-    "kalibrasyon kontrolü [kalibrasyon]": "calibration check [calibration]",
-    "motor fırçalarının değişimi [elektrik/mekanik]": "motor brush replacement [electrical/mechanical]",
-    "pompaların yeniden yapımı [mekanik/hidrolik]": "pump rebuild [mechanical/hydraulic]",
-    "yıllık bakım [mekanik, kalibrasyon, elektrik]": "annual maintenance [mechanical, calibration, electrical]",
-    "yıllık bakım: aşınan parça değişimi [mekanik]": "annual maintenance: worn part replacement [mechanical]",
+    "elektrik güvenliği [elektrik]": "Electrical safety [electrical]",
+    "elektrik güvenliği ölçümü [elektrik]": "Electrical safety measurement [electrical]",
+    "kalibrasyon [kalibrasyon]": "Calibration [calibration]",
+    "kalibrasyon kontrolü [kalibrasyon]": "Calibration check [calibration]",
+    "motor fırçalarının değişimi [elektrik/mekanik]": "Motor brush replacement [electrical/mechanical]",
+    "pompaların yeniden yapımı [mekanik/hidrolik]": "Pump rebuild [mechanical/hydraulic]",
+    "yıllık bakım [mekanik, kalibrasyon, elektrik]": "Annual maintenance [mechanical, calibration, electrical]",
+    "yıllık bakım: aşınan parça değişimi [mekanik]": "Annual maintenance: worn part replacement [mechanical]",
     "Çeyreklik kontrol: filtre ve O-ring [mekanik]": "Quarterly check: filter and O-ring [mechanical]",
 }
 CYCLE = {
@@ -106,24 +118,34 @@ CYCLE_VALUES = {"rutin (operatör)": "routine (operator)", "rutin": "routine", "
                 "Şubat": "February", "Nisan": "April", "Aralık": "December"}
 MONTHS = {"Ocak": "Jan", "Şubat": "Feb", "Mart": "Mar", "Nisan": "Apr", "Mayıs": "May", "Haziran": "Jun",
           "Temmuz": "Jul", "Ağustos": "Aug", "Eylül": "Sep", "Ekim": "Oct", "Kasım": "Nov", "Aralık": "Dec"}
-PART_GROUP = {"pompa": "pump", "gövde": "housing", "hidrolik": "hydraulic", "elektronik": "electronic",
-              "sensör": "sensor", "conta": "seal", "filtre": "filter"}
 BANDS = ["< 10 €", "10 - 99.99 €", "100 - 499.99 €", "500 € and above"]
-COND_PARTS = [("Yazılım 9.1E ve üzeri", "Software 9.1E or newer"), ("Yazılım 9.1E'den eski", "Software older than 9.1E"),
-              ("Eşik seri numarasından sonra üretilmiş", "built after the threshold serial number"),
-              ("Eşik seri numarasından önce üretilmiş", "built before the threshold serial number"),
-              ("alt modele göre", "by sub-model")]
+OPTION_TEXT = {
+    "Standart program (çeyreklik/1000 saat)": "Standard program (quarterly / 1000 hours)",
+    "Yarıyıllık program (2003 ve sonrası üretim)": "Semi-annual program (manufactured 2003 or later)",
+    "Yazılım 9.1E'den eski": "Software older than 9.1E",
+    "Yazılım 9.1E ve üzeri": "Software 9.1E or newer",
+    "Eşik seri numarasından önce üretilmiş (233163 / 309020 / 504168; alt modele göre)":
+        "Manufactured before the threshold serial number (233163 / 309020 / 504168, depending on sub-model)",
+    "Eşik seri numarasından sonra üretilmiş": "Manufactured after the threshold serial number",
+}
+
+
+def en_opt(x):
+    return OPTION_TEXT.get(x, x)
 
 
 def en_cond(text):
-    text = str(text or "")
-    for a, b in COND_PARTS:
-        text = text.replace(a, b)
-    return text
+    return "; ".join(OPTION_TEXT.get(p, p) for p in str(text or "").split("; "))
 
 
-def en_task(text):
-    return "; ".join(TASKS.get(p.strip(), p.strip()) for p in str(text).split("; "))
+def en_task_list(text):
+    return [TASKS.get(p.strip(), p.strip()) for p in str(text).split("; ") if p.strip()]
+
+
+def en_msg(err):
+    """Stored error messages are Turkish, so the screen shows a fixed English line instead."""
+    s = str(err)
+    return s if not TR_CHARS.search(s) else "The entered values are not valid. Please check the dates and counters."
 
 
 def n0(x):
@@ -135,14 +157,14 @@ def dstr(d):
 
 
 def center_label(code):
-    return f"{code}: {CENTERS.get(code, code)}"
+    return CENTERS.get(code, code)
 
 
 def excel_bytes(sheets):
     buf = BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
         for name, df in sheets.items():
-            df.to_excel(w, sheet_name=name, index=False)
+            df.to_excel(w, sheet_name=name[:31], index=False)
     return buf.getvalue()
 
 
@@ -158,47 +180,83 @@ def show(df, **kw):
     st.dataframe(df, hide_index=True, use_container_width=True, **kw)
 
 
-def page_header(title, subtitle):
+def page_header(title, subtitle, case=False):
     st.title(title)
     st.caption(subtitle)
+    if case:
+        st.info("Real devices and usage hours from the hospital. Past maintenance records, hour counters and failures are "
+                "synthetic, and the next two years are simulated.")
 
 
-# ------------------------------------------------------------------ sidebar: section selector
-SECTIONS = ["Device lookup", "Date and hours check", "Maintenance tracking", "Schedule by device type",
-            "Scenarios", "Replacement analysis", "Capacity", "Simulation 2025-2028", "Hospital case", "Parts and prices"]
+# ------------------------------------------------------------------ sidebar: sections
+SECTIONS = ["Registered device lookup", "Due-date calculator", "Maintenance tracking", "Replacement analysis",
+            "Simulation 2025-2028", "Gülhane case study"]
+CASE_SHARED = ["Device lookup", "Maintenance tracking", "Replacement analysis", "Simulation 2025-2028"]
+CASE_SPECIFIC = ["Real device list", "Patient routing", "Active failure", "Hospital cycles",
+                 "Manufacturer rule vs hospital practice"]
+
 st.sidebar.markdown("### Maintenance Planner")
 st.sidebar.caption("Hemodialysis devices · tiered maintenance")
 section = st.sidebar.radio("Section", SECTIONS, key="section")
+case_view = None
+if section == "Gülhane case study":
+    st.sidebar.markdown("---")
+    st.sidebar.caption("The first four views are the same screens as the sections above, running on the real devices. "
+                       "The last five are specific to the hospital.")
+    case_view = st.sidebar.radio("View", CASE_SHARED + CASE_SPECIFIC, key="case_view")
 st.sidebar.markdown("---")
 
 
-# ------------------------------------------------------------------ 1. Device lookup
-def page_lookup():
-    page_header("Device Lookup", "Next maintenance tier, due date and history for one device")
+# ------------------------------------------------------------------ Device lookup
+def page_lookup(case=False):
+    v = get_veri(case)
+    page_header("Device Lookup" if case else "Registered Device Lookup",
+                "Next maintenance, checklist and history of one device" if case
+                else "Look up any of the 70 registered devices: next maintenance, checklist and history", case)
     with st.sidebar:
         st.markdown("**Inputs**")
-        center = st.selectbox("Center", list(veri.merkez.index), format_func=center_label)
-        devices = bp.merkez_cihazlari(veri, center)
+        if case:
+            center, scenario = gz.MERKEZ, "S0"
+        else:
+            center = st.selectbox("Center", list(v.merkez.index), format_func=center_label)
+        devices = bp.merkez_cihazlari(v, center)
         labels = {c["kod"]: f'{c["kod"]}: {c["model_adi"]}' for c in devices}
         code = st.selectbox("Device", list(labels), format_func=lambda k: labels[k])
         typed = st.text_input("Or type a device code")
-        qdate = st.date_input("Query date", value=veri.referans, min_value=veri.referans)
-        scenario = st.selectbox("Scenario", list(veri.senaryolar))
+        qdate = st.date_input("Query date", value=v.referans, min_value=v.referans)
+        if not case:
+            scenario = st.selectbox("Usage scenario", list(v.senaryolar), format_func=lambda k: SCENARIOS.get(k, k))
     if typed.strip():
         code = typed.strip().upper()
     try:
-        s = bp.sorgula(veri, code, qdate, scenario)
-    except (KeyError, ValueError) as err:
-        st.error(f"Device not found: {err}")
+        s = bp.sorgula(v, code, qdate, scenario)
+    except (KeyError, ValueError):
+        st.error("Device code not found. Choose a device from the list.")
         return
     nxt = s["siradaki"]
     st.subheader(f'{s["model_adi"]}  ·  {code}')
-    st.caption(f'{center_label(s["merkez"])}  ·  patients per device r = {s["r"]:g}')
+    note = "  ·  standby device" if "standby" in str(s.get("veri_notu") or "") else ""
+    st.caption(f'{center_label(s["merkez"])}  ·  patients per device r = {s["r"]:g}{note}')
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Next tier", nxt["kademe"])
     c2.metric("Due date", dstr(nxt["tarih"]), f'{(nxt["tarih"] - qdate).days} days')
     c3.metric("Limit reached first", FIRST.get(nxt["ilk"], nxt["ilk"]).capitalize())
     c4.metric("Hour counter", n0(s["saat"]), f'age {s["yas"]:.1f} years', delta_color="off")
+
+    profile = v.varyant_df.loc[v.cihaz.loc[code, "varyant_id"], "profil"]
+    tier = v.kad[profile][nxt["kademe"]]
+    st.markdown(f'##### Maintenance checklist: Tier {nxt["kademe"]}')
+    left, right = st.columns([3, 2])
+    with left:
+        for item in en_task_list(tier["gorev"]):
+            st.markdown(f"- {item}")
+    with right:
+        k1, k2 = st.columns(2)
+        k1.metric("Mechanical man-hours", f'{tier["mek"]:g}')
+        k2.metric("Electronic man-hours", f'{tier["elek"]:g}')
+        k3, k4 = st.columns(2)
+        k3.metric("Duration (h)", f'{tier["sure"]:g}')
+        k4.metric("Cost (TL)", n0(tier["maliyet"]))
 
     left, right = st.columns([1, 1])
     with left:
@@ -209,49 +267,50 @@ def page_lookup():
         show(hist)
     with right:
         st.markdown("##### Due date by tier")
-        rows = [{"Tier": a["kademe"], "Calendar limit": dstr(a["takvim"]),
-                 "Hour limit": dstr(a["saat"]) if a["saat"] else "none", "Due date": dstr(a["tarih"]),
-                 "First reached": FIRST.get(a["ilk"], a["ilk"])} for a in s["tum"]]
+        rows = [{"Tier": a_["kademe"], "Calendar limit": dstr(a_["takvim"]),
+                 "Hour limit": dstr(a_["saat"]) if a_["saat"] else "none", "Due date": dstr(a_["tarih"]),
+                 "First reached": FIRST.get(a_["ilk"], a_["ilk"])} for a_ in s["tum"]]
         show(pd.DataFrame(rows))
     yen = s["yenileme"]
     if yen:
         trig = ", ".join(TRIGGER.get(t.strip(), t.strip()) for t in str(yen["tetik"]).split(","))
-        decision = DECISION.get(yen["karar"], yen["karar"])
         st.markdown("##### Replacement check")
         r1, r2, r3, r4 = st.columns(4)
         r1.metric("Triggered by", trig)
         r2.metric("Keep maintaining, TL/year (E)", n0(yen["E"]))
         r3.metric("Replace, TL/year (Y)", n0(yen["Y"]))
-        r4.metric("Decision", decision)
+        r4.metric("Decision", DECISION.get(yen["karar"], yen["karar"]))
 
 
-# ------------------------------------------------------------------ 2. Date and hours check
-def page_dates():
-    page_header("Date and Hours Check", "Enter a date and the hour counter to see which maintenance tier is due")
-    names = {m["kod"]: m["ad"] for m in bp.modeller(veri)}
+# ------------------------------------------------------------------ Due-date calculator
+def page_calculator():
+    v = get_veri(False)
+    page_header("Due-date Calculator", "Enter a device's hour counter and last maintenance to find which tier is due")
+    names = {m["kod"]: m["ad"] for m in bp.modeller(v)}
     with st.sidebar:
         st.markdown("**Device**")
         model = st.selectbox("Device type", list(names), index=None, placeholder="Select a type",
                              format_func=lambda k: names[k])
-        opt = bp.kosul_secenekleri(veri, model) if model else dict(program=[], yazilim=[], seri=[])
+        opt = bp.kosul_secenekleri(v, model) if model else dict(program=[], yazilim=[], seri=[])
         program = st.selectbox("Maintenance program", opt["program"], index=None, disabled=not opt["program"],
-                               key=f"p_{model}")
+                               key=f"p_{model}", format_func=en_opt)
         software = st.selectbox("Software version", opt["yazilim"], index=None, disabled=not opt["yazilim"],
-                                key=f"y_{model}")
-        serial = st.selectbox("Serial number range", opt["seri"], index=None, disabled=not opt["seri"], key=f"s_{model}")
+                                key=f"y_{model}", format_func=en_opt)
+        serial = st.selectbox("Serial number range", opt["seri"], index=None, disabled=not opt["seri"],
+                              key=f"s_{model}", format_func=en_opt)
     if not model:
         st.info("Select a device type in the sidebar.")
         return
     try:
-        vid = bp.varyant_coz(veri, model, program, software, serial)
-    except ValueError as err:
-        st.warning(en_cond(err))
+        vid = bp.varyant_coz(v, model, program, software, serial)
+    except ValueError:
+        st.info("Select the maintenance program, software version and serial number range for this device type.")
         return
-    profile = veri.varyant_df.loc[vid, "profil"]
-    tiers = veri.kad[profile]
+    profile = v.varyant_df.loc[vid, "profil"]
+    tiers = v.kad[profile]
     with st.sidebar:
         st.markdown("**Usage**")
-        ev = st.date_input("Evaluation date", value=veri.referans, min_value=bp.KUM_BAS, max_value=bp.KUM_SON)
+        ev = st.date_input("Evaluation date", value=v.referans, min_value=bp.KUM_BAS, max_value=bp.KUM_SON)
         counter = st.number_input("Current hour counter", min_value=0.0, value=20000.0, step=100.0)
         daily = st.number_input("Daily use (hours/day)", min_value=0.5, max_value=24.0, value=8.5, step=0.5)
         last = st.date_input("Last maintenance date", value=ev - timedelta(days=120), min_value=bp.KUM_BAS, max_value=ev)
@@ -267,14 +326,14 @@ def page_dates():
                 if tk_ is not None:
                     per_tier[k] = (tk_, hk_)
     try:
-        records = ts.gecerli_kayitlar(veri, profile, last, last_h, per_tier)
-        res = ts.hesapla(veri, profile, ev, records, counter, daily)
+        records = ts.gecerli_kayitlar(v, profile, last, last_h, per_tier)
+        res = ts.hesapla(v, profile, ev, records, counter, daily)
     except ValueError as err:
-        st.error(str(err))
+        st.error(en_msg(err))
         return
     cur, nxt = res["gecerli"], res["siradaki"]
     st.subheader(names[model])
-    cond = en_cond(bp.kosul_metni(veri, vid))
+    cond = en_cond(bp.kosul_metni(v, vid))
     if cond:
         st.caption(cond)
     c1, c2, c3, c4 = st.columns(4)
@@ -290,11 +349,12 @@ def page_dates():
         "Hour date": "-" if r["saat_tarihi"] is None else dstr(r["saat_tarihi"]), "Due date": dstr(r["gecerli_tarih"]),
         "First reached": FIRST.get(r["ilk"], r["ilk"]), "Days left": r["kalan_gun"],
         "Status": STATUS.get(r["durum"], r["durum"]), "Mech. man-hours": r["mek"], "Elec. man-hours": r["elek"],
-        "Duration (h)": r["sure"], "Cost (TL)": r["maliyet"]} for r in res["satirlar"]])
+        "Duration (h)": r["sure"], "Cost (TL)": r["maliyet"],
+        "Tasks": "; ".join(en_task_list(tiers[r["kademe"]]["gorev"]))} for r in res["satirlar"]])
     st.markdown("##### Tier status")
     st.dataframe(style_status(table, "Status"), hide_index=True, use_container_width=True)
 
-    events = ts.ileri_sar(veri, res, 24)
+    events = ts.ileri_sar(v, res, 24)
     days, series = ts.doluluk_serisi(res, events)
     chart = pd.DataFrame({f"Tier {k}": [None if pd.isna(x) else float(x) * 100 for x in y] for k, y in series.items()},
                          index=pd.to_datetime(list(days)))
@@ -318,23 +378,18 @@ def page_dates():
         st.info("No maintenance falls within the next 24 months.")
 
 
-# ------------------------------------------------------------------ 3. Maintenance tracking
-@st.cache_data(show_spinner="Calculating plan events...")
-def plan_events(scenario_name):
-    v = load_data()
-    o = sim.simule_et(v, scenario_name)["olaylar"]
-    return o[o["donem"].str.startswith("Gel")].reset_index(drop=True)
-
-
-def page_tracking():
-    page_header("Maintenance Tracking", "Overdue and upcoming maintenance, completion entries, failures and visit grouping")
-    if "tracker" not in st.session_state:
-        st.session_state["tracker"] = tk.Takip(veri)
-    tp = st.session_state["tracker"]
+# ------------------------------------------------------------------ Maintenance tracking
+def page_tracking(case=False):
+    v = get_veri(case)
+    page_header("Maintenance Tracking", "Overdue and upcoming maintenance, completion entries and failures", case)
+    skey = "tracker_gz" if case else "tracker_ex"
+    if skey not in st.session_state:
+        st.session_state[skey] = tk.Takip(v)
+    tp = st.session_state[skey]
     with st.sidebar:
         st.markdown("**View**")
-        view = st.radio("Action", ["Follow-up list", "Mark maintenance completed", "Report a failure", "Visit grouping"],
-                        label_visibility="collapsed")
+        view = st.radio("Action", ["Follow-up list", "Mark maintenance completed", "Report a failure"],
+                        label_visibility="collapsed", key=f"track_view_{case}")
     L = tp.liste(pencere=30)
 
     if view == "Follow-up list":
@@ -350,6 +405,7 @@ def page_tracking():
         G = L[L["durum"].isin(wanted)].copy()
         G["tarih"] = pd.to_datetime(G["tarih"]).apply(dstr)
         G["ilk"] = G["ilk"].map(lambda x: FIRST.get(x, x))
+        G["merkez"] = G["merkez"].map(center_label)
         G = G.rename(columns={"kod": "Device", "model": "Model", "merkez": "Center", "kademe": "Next tier", "tarih": "Due date",
                               "kalan_gun": "Days left", "durum": "Status", "ilk": "Limit reached first",
                               "saat_sayaci": "Hour counter"})
@@ -360,9 +416,9 @@ def page_tracking():
         with st.sidebar:
             code = st.selectbox("Device", list(L["kod"]))
             row = L[L["kod"] == code].iloc[0]
-            tiers = list(veri.kad[tp.durum[code].tip])
+            tiers = list(v.kad[tp.durum[code].tip])
             tier = st.selectbox("Tier performed", tiers, index=tiers.index(row["kademe"]))
-            when = st.date_input("Date performed", value=max(veri.referans, tp.durum[code].now), min_value=tp.durum[code].now)
+            when = st.date_input("Date performed", value=max(v.referans, tp.durum[code].now), min_value=tp.durum[code].now)
             counter = st.number_input("Hour counter (0 = calculated)", min_value=0.0, value=0.0, step=100.0)
             go = st.button("Mark as completed", type="primary")
         c1, c2, c3 = st.columns(3)
@@ -376,12 +432,18 @@ def page_tracking():
                            f'(planned {dstr(r["planli_tarih"])}, difference {r["gecikme_gun"]:+d} days). '
                            f'Next: tier {r["yeni_kademe"]} on {dstr(r["yeni_tarih"])}.')
             except Exception as err:
-                st.error(str(err))
+                st.error(en_msg(err))
         if tp.tamamlanan:
             st.markdown("##### Completed in this session")
-            show(pd.DataFrame(tp.tamamlanan))
+            C = pd.DataFrame(tp.tamamlanan)
+            for c in ("tarih", "planli_tarih", "yeni_tarih"):
+                C[c] = pd.to_datetime(C[c]).apply(dstr)
+            C = C.rename(columns={"kod": "Device", "kademe": "Tier performed", "tarih": "Date performed",
+                                  "planli_kademe": "Planned tier", "planli_tarih": "Planned date",
+                                  "gecikme_gun": "Difference (days)", "yeni_kademe": "Next tier", "yeni_tarih": "Next date"})
+            show(C)
 
-    elif view == "Report a failure":
+    else:
         plist = pm.parca_listesi()
         with st.sidebar:
             code = st.selectbox("Failed device", list(L["kod"]))
@@ -389,19 +451,22 @@ def page_tracking():
             part = st.selectbox("Replaced part", options)
             band = st.selectbox("Price band (if part unknown)", list(range(4)), format_func=lambda b: BANDS[b])
             fx = st.number_input("Exchange rate (TL/EUR)", min_value=1.0, value=float(pm.KUR), step=0.5)
-            when = st.date_input("Failure date", value=max(veri.referans, tp.durum[code].now), min_value=tp.durum[code].now)
+            when = st.date_input("Failure date", value=max(v.referans, tp.durum[code].now), min_value=tp.durum[code].now)
             go = st.button("Record failure", type="primary")
         if go:
-            k = tp.ariza_bildir(code, when, parca_kod=None if part == options[0] else part.split(":")[0], kur=fx, bant=band)
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Repair cost (TL)", n0(k["maliyet_tl"]))
-            c2.metric("Man-hours / downtime (h)", f'{k["adam_saat"]:.1f} / {k["durus_saat"]:.0f}')
-            c3.metric("Next planned tier", f'{k["siradaki_kademe"]} in {k["siradaki_kalan_gun"]} days')
+            try:
+                k = tp.ariza_bildir(code, when, parca_kod=None if part == options[0] else part.split(":")[0], kur=fx, bant=band)
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Repair cost (TL)", n0(k["maliyet_tl"]))
+                c2.metric("Man-hours / downtime (h)", f'{k["adam_saat"]:.1f} / {k["durus_saat"]:.0f}')
+                c3.metric("Next planned tier", f'{k["siradaki_kademe"]} in {k["siradaki_kalan_gun"]} days')
+            except Exception as err:
+                st.error(en_msg(err))
         if tp.arizalar:
             st.markdown("##### Failures recorded in this session")
             F = pd.DataFrame(tp.arizalar)
-            keep = [c for c in ["tarih", "kod", "maliyet_tl", "adam_saat", "durus_saat", "siradaki_kademe", "siradaki_tarih"] if c in F]
-            F = F[keep].copy()
+            keep = ["tarih", "kod", "maliyet_tl", "adam_saat", "durus_saat", "siradaki_kademe", "siradaki_tarih"]
+            F = F[[c for c in keep if c in F]].copy()
             for c in ("tarih", "siradaki_tarih"):
                 if c in F:
                     F[c] = pd.to_datetime(F[c]).apply(dstr)
@@ -411,453 +476,342 @@ def page_tracking():
         elif not go:
             st.info("Choose the failed device and part in the sidebar, then press Record failure.")
 
-    else:
-        with st.sidebar:
-            window = st.slider("Grouping window (days)", 0, 30, 7)
-        ev = plan_events("S0")
-        zo = tk.ziyaret_ozeti(ev, window)
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Maintenance events", zo["olay"])
-        c2.metric("Visits", zo["ziyaret"], f'-{zo["tasarruf"]}', delta_color="off")
-        c3.metric("Average advance (days)", f'{zo["ort_one_cekme_gun"]:.1f}')
-        c4.metric("Largest advance (days)", zo["en_cok_one_cekme_gun"])
-        zz, _ = tk.ziyaret_grupla(ev, window)
-        out = zz.copy()
-        out["tarih"] = pd.to_datetime(out["tarih"]).apply(dstr)
-        out = out.drop(columns=[c for c in ["kademeler"] if c in out]).rename(columns={
-            "merkez": "Center", "tarih": "Visit date", "cihaz": "Devices", "adam_saat": "Man-hours"})
-        st.markdown("##### Planned visits (first 40)")
-        show(out.head(40))
 
-
-# ------------------------------------------------------------------ 4. Schedule by device type
-def page_type():
-    page_header("Schedule by Device Type", "Generic maintenance schedule for a device type, with calendar and hour limits")
-    names = {m["kod"]: m["ad"] for m in bp.modeller(veri)}
-    with st.sidebar:
-        st.markdown("**Inputs**")
-        model = st.selectbox("Device type", list(names), index=None, placeholder="Select a type", format_func=lambda k: names[k])
-        opt = bp.kosul_secenekleri(veri, model) if model else dict(program=[], yazilim=[], seri=[])
-        program = st.selectbox("Maintenance program", opt["program"], index=None, disabled=not opt["program"], key=f"tp_{model}")
-        software = st.selectbox("Software version", opt["yazilim"], index=None, disabled=not opt["yazilim"], key=f"ty_{model}")
-        serial = st.selectbox("Serial number range", opt["seri"], index=None, disabled=not opt["seri"], key=f"ts_{model}")
-        r = st.number_input("Patients per device (r)", min_value=0.5, max_value=10.0, value=4.0, step=0.5)
-    if not model:
-        st.info("Select a device type in the sidebar.")
-        return
-    try:
-        vid = bp.varyant_coz(veri, model, program, software, serial)
-    except ValueError as err:
-        st.warning(en_cond(err))
-        return
-    g = bp.genel_takvim(veri, vid, r)
-    st.subheader(g["model_adi"])
-    cond = en_cond(g["kosul"])
-    if cond:
-        st.caption(cond)
-    tbl = pd.DataFrame([{
-        "Tier": k["kademe"], "Calendar limit (days)": k["takvim_gun"],
-        "Hour limit": "none" if k["saat_esigi"] is None else int(k["saat_esigi"]),
-        f"Hour limit at r = {r:g} (days)": "none" if k["saat_dolma_gunu"] is None else k["saat_dolma_gunu"],
-        "Effective interval (days)": "-" if k["gecerli_gun"] is None else k["gecerli_gun"],
-        "Mech. man-hours": k["mek"], "Elec. man-hours": k["elek"], "Duration (h)": k["sure"], "Cost (TL)": k["maliyet"],
-        "Tasks": en_task(k["gorev"])} for k in g["kademeler"]])
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Tiers in program", len(tbl))
-    c2.metric("Shortest interval (days)", int(pd.to_numeric(tbl["Effective interval (days)"], errors="coerce").min()))
-    c3.metric("Hour limit on tier A", tbl["Hour limit"].iloc[0] if len(tbl) else "-")
-    show(tbl)
-
-
-# ------------------------------------------------------------------ 5. Scenarios
-def need_outputs():
-    if outputs is None:
-        st.error("bakim_ciktilari.xlsx was not found. Run senaryo_calistir.py first.")
-        return False
-    return True
-
-
-def page_scenarios():
-    page_header("Scenarios", "Twelve-month plan for the 2027 fleet under five usage scenarios")
-    if not need_outputs():
-        return
-    t = outputs["Tablo8_Senaryo"]
-    tiers = sorted(k for k in outputs["Verim_Gostergesi"]["kademe"].unique() if k != "Tümü") if "Verim_Gostergesi" in outputs else []
-    with st.sidebar:
-        st.markdown("**Inputs**")
-        show_scn = st.multiselect("Scenarios", list(t["senaryo"]), default=list(t["senaryo"]))
-        tier_filter = st.radio("Efficiency by tier", ["All"] + tiers, horizontal=True)
-    t = t[t["senaryo"].isin(show_scn)]
-    if t.empty:
-        st.info("Select at least one scenario.")
-        return
-    best = t.set_index("senaryo")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Scenarios shown", len(t))
-    c2.metric("Maintenance events (max)", int(best["bakim_sayisi"].max()))
-    c3.metric("Cost, TL (max)", n0(best["maliyet_tl"].max()))
-    c4.metric("Peak mechanical load (max)", f'{best["maks_doluluk_mek"].max() * 100:.0f} %')
-    out = t.drop(columns=["aciklama"]).rename(columns={
-        "senaryo": "Scenario", "bakim_sayisi": "Events", "kapasitesiz_bakim": "Events without capacity limit",
-        "saat_once_dolan": "Hours limit first", "takvim_once_dolan": "Calendar limit first", "esit": "Equal",
-        "saat_esikli_bakimlarda_saat_payi": "Hour share (hour-limit tiers)", "one_cekilen": "Advanced events",
-        "mek_saat": "Mechanical man-hours", "elek_saat": "Electronic man-hours", "maliyet_tl": "Cost (TL)",
-        "ort_doluluk_mek": "Avg. mechanical load", "ort_doluluk_elek": "Avg. electronic load",
-        "maks_doluluk_mek": "Peak mechanical load", "kapasite_acigi_ay": "Months with capacity gap",
-        "ay_sonu_bekleyen_toplam": "Backlog at year end"})
-    show(out)
-    left, right = st.columns(2)
-    with left:
-        st.markdown("##### Which limit is reached first")
-        ch = t.set_index("senaryo")[["takvim_once_dolan", "saat_once_dolan"]]
-        ch.columns = ["Calendar limit first", "Hours limit first"]
-        st.bar_chart(ch, height=300)
-    with right:
-        st.markdown("##### Efficiency: hours used / hour limit")
-        if "Verim_Gostergesi" in outputs:
-            v = outputs["Verim_Gostergesi"]
-            key = "Tümü" if tier_filter == "All" else tier_filter
-            vt = v[(v["kademe"] == key) & v["senaryo"].isin(show_scn)]
-            st.bar_chart(vt.set_index("senaryo")[["ort_verim"]].rename(columns={"ort_verim": "Average efficiency"}), height=300)
-
-
-# ------------------------------------------------------------------ 6. Replacement
-def page_replacement():
-    page_header("Replacement Analysis", "Keep maintaining (E) compared with replacing (Y), per device and year")
-    if not need_outputs():
-        return
-    y = outputs["Tablo9_Yenileme"].copy()
-    y = y[y["model"].notna() & y["kod"].notna()].copy()
+# ------------------------------------------------------------------ Replacement analysis
+def page_replacement(case=False):
+    v = get_veri(case)
+    page_header("Replacement Analysis", "Keep maintaining (E) compared with replacing (Y), per device and year", case)
+    rows = [x for x in (bp.yenileme_degerlendir(d, v.referans, v.par) for d in v.durumlar()) if x]
+    y = pd.DataFrame(rows, columns=["kod", "model", "tip", "yas", "saat", "d_sayac", "tetik", "m", "o", "z", "E", "Y", "karar"])
     with st.sidebar:
         st.markdown("**Inputs**")
         only = st.checkbox("Only devices where replacement is recommended", value=False)
         models = st.multiselect("Model", sorted(y["model"].astype(str).unique()))
     y["karar"] = y["karar"].map(lambda x: DECISION.get(x, x))
+    y["tetik"] = y["tetik"].map(lambda s: ", ".join(TRIGGER.get(p.strip(), p.strip()) for p in str(s).split(",")))
     if only:
         y = y[y["karar"] == "Replacement recommended"]
     if models:
-        y = y[y["model"].isin(models)]
+        y = y[y["model"].astype(str).isin(models)]
     c1, c2, c3 = st.columns(3)
     c1.metric("Devices evaluated", len(y))
     c2.metric("Replacement recommended", int((y["karar"] == "Replacement recommended").sum()))
     c3.metric("Average age (years)", f'{y["yas"].mean():.1f}' if len(y) else "-")
-    y["tetik"] = y["tetik"].map(lambda s: ", ".join(TRIGGER.get(p.strip(), p.strip()) for p in str(s).split(",")) if isinstance(s, str) else "-")
-    out = y.rename(columns={"kod": "Device", "model": "Model", "profil": "Profile", "yas": "Age (years)", "saat": "Hours",
-                            "d_sayac": "D counter", "tetik": "Triggered by", "m": "Parts (TL)", "o": "Labor (TL)",
-                            "z": "Downtime (TL)", "E": "Keep, TL/year (E)", "Y": "Replace, TL/year (Y)", "karar": "Decision"})
+    if y.empty:
+        st.info("No device reaches a replacement trigger with these filters.")
+        return
+    out = y.drop(columns=["tip"]).rename(columns={
+        "kod": "Device", "model": "Model", "yas": "Age (years)", "saat": "Hours", "d_sayac": "D counter",
+        "tetik": "Triggered by", "m": "Planned maintenance (TL)", "o": "Repairs (TL)", "z": "Downtime (TL)",
+        "E": "Keep, TL/year (E)", "Y": "Replace, TL/year (Y)", "karar": "Decision"})
     show(out)
 
 
-# ------------------------------------------------------------------ 7. Capacity
-def page_capacity():
-    page_header("Technician Capacity", "Monthly maintenance workload against technician hours")
-    if not need_outputs():
-        return
-    k = outputs["Tablo10_Kapasite"]
-    with st.sidebar:
-        st.markdown("**Inputs**")
-        scn = st.selectbox("Scenario", sorted(k["senaryo"].unique()))
-    g = k[k["senaryo"] == scn].set_index("ay")
-    gap = g["kapasite_acigi"].astype(str).str.upper().eq("EVET")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Mandatory maintenance", int(g["zorunlu"].sum()))
-    c2.metric("Performed", int(g["yapilan"].sum()))
-    c3.metric("Deferred", int(g["ertelenen"].sum()))
-    c4.metric("Months with a capacity gap", int(gap.sum()))
-    st.markdown("##### Monthly technician load (1.0 = full capacity)")
-    st.line_chart(g[["mek_doluluk", "elek_doluluk"]].rename(columns={"mek_doluluk": "Mechanical", "elek_doluluk": "Electronic"}),
-                  height=320)
-    tbl = g[["zorunlu", "yapilan", "ertelenen", "mek_yuk", "elek_yuk", "mek_doluluk", "elek_doluluk"]].copy()
-    tbl["Capacity gap"] = gap.map({True: "yes", False: ""})
-    tbl = tbl.rename(columns={"zorunlu": "Mandatory", "yapilan": "Performed", "ertelenen": "Deferred",
-                              "mek_yuk": "Mechanical load (h)", "elek_yuk": "Electronic load (h)",
-                              "mek_doluluk": "Mechanical load ratio", "elek_doluluk": "Electronic load ratio"})
-    tbl.index.name = "Month"
-    st.dataframe(tbl.reset_index().round(2), hide_index=True, use_container_width=True)
-
-
-# ------------------------------------------------------------------ 8. Simulation
+# ------------------------------------------------------------------ Simulation
 @st.cache_data(show_spinner="Running the simulation...")
-def run_sim(name):
-    v = load_data()
-    return sim.simule_et(v, name)
+def run_sim(case, name):
+    return sim.simule_et(get_veri(case), name)
 
 
 @st.cache_data(show_spinner="Running the failure simulation...")
-def run_failures(b, e, sd, t, parts, fx):
-    v = load_data()
+def run_failures(case, b, e, sd, t, parts, fx):
+    v = get_veri(case)
     par = dict(liste=pm.parca_listesi(), kur=fx) if parts else None
     return ariza.simule(v, b, e, sd, t, parca=par), ariza.monte_carlo(v, b, e, sd, t, n=200, parca=par)
 
 
-def page_simulation():
-    page_header("Simulation 2025-2028", "Two years of records and two years of plan for the 70-device fleet, with simulated failures")
+def plan_durations(v, ev):
+    o = ev.copy()
+    prof = o["kod"].map(lambda k: v.varyant_df.loc[v.cihaz.loc[k, "varyant_id"], "profil"])
+    o["sure_saat"] = [v.kad[p][k]["sure"] for p, k in zip(prof, o["kademe"])]
+    return o
+
+
+def page_simulation(case=False):
+    v = get_veri(case)
+    page_header("Simulation 2025-2028", "Two years of records and two years of plan, with simulated failures", case)
+    models = sorted(v.cihaz["model"].unique())
+    type_names = {m: v.model_df.loc[m, "model_adi"] for m in models}
     with st.sidebar:
-        st.markdown("**Maintenance plan**")
-        scn = st.selectbox("Scenario", list(veri.senaryolar))
-        st.markdown("**Failure model (Weibull)**")
-        beta = st.slider("Shape (β)", 1.0, 4.0, 2.5, 0.1)
-        eta = st.slider("Scale (η), hours", 500, 30000, 12000, 500)
-        sev = st.slider("Failure severity (× median tier)", 1.0, 5.0, 2.5, 0.5)
-        seed = st.number_input("Random seed", min_value=0, value=42, step=1)
-        parts = st.checkbox("Link failure cost to part prices", value=False)
+        st.markdown("**Fleet**")
+        dev_type = st.selectbox("Device type", ["All"] + models,
+                                format_func=lambda m: "All devices" if m == "All" else type_names[m])
+        if case:
+            scn = "S0"
+        else:
+            scn = st.selectbox("Usage scenario", list(v.senaryolar), format_func=lambda k: SCENARIOS.get(k, k))
+        st.markdown("**Failure model**")
+        beta = st.slider("Wear-out effect", 1.0, 4.0, 2.5, 0.1,
+                         help="1 = failures happen at random, 4 = failures mostly come from aging.")
+        eta = st.slider("Typical hours between failures", 500, 30000, 12000, 500,
+                        help="Smaller values mean more frequent failures.")
+        parts = st.checkbox("Link failure cost to part prices", value=False,
+                            help="Each failure replaces a part drawn from the spare-part price list; cost = part price + labor.")
+        sev = st.slider("Repair size", 1.0, 5.0, 2.5, 0.5, disabled=parts,
+                        help="How many times longer and costlier a failure is than a usual maintenance.")
+        seed = st.number_input("Run number", min_value=0, value=42, step=1,
+                               help="The same number gives the same simulated failures.")
         fx = st.number_input("Exchange rate (TL/EUR)", min_value=1.0, value=float(pm.KUR), step=0.5) if parts else pm.KUR
-    s = run_sim(scn)
-    ar_df, ar_mc = run_failures(beta, eta, sev, int(seed), bool(parts), float(fx))
+    s = run_sim(case, scn)
+    ar_all, ar_mc = run_failures(case, beta, eta, sev, int(seed), bool(parts), float(fx))
     months = list(s["aylik"]["ay"])
+    sel = (lambda df: df) if dev_type == "All" else (lambda df: df[df["model"] == dev_type])
+    ev = plan_durations(v, sel(s["olaylar"]))
+    ar = sel(ar_all)
+    n_dev = int(len(v.cihaz) if dev_type == "All" else (v.cihaz["model"] == dev_type).sum())
+    ev = ev.assign(hours=ev["mek_saat"] + ev["elek_saat"])
+    ar = ar.assign(hours=ar["adam_saat"])
+
+    def monthly(df, col=None):
+        g = df.groupby("ay").size() if col is None else df.groupby("ay")[col].sum()
+        return g.reindex(months, fill_value=0)
+
+    cnt = monthly(ev)
+    fail_cnt = monthly(ar)
+    hrs = monthly(ev, "hours") + monthly(ar, "hours")
+    cost = monthly(ev, "maliyet_tl") + monthly(ar, "maliyet_tl")
+    down = monthly(ev, "sure_saat") + monthly(ar, "durus_saat")
+    tiers = pd.DataFrame({f"Tier {k}": monthly(ev[ev["kademe"] == k]) for k in "ABCD"})
+
     with st.sidebar:
-        st.markdown("**Month**")
-        mi = st.select_slider("Month", options=list(range(len(months))), value=len(months) // 2,
-                              format_func=lambda i: months[i], label_visibility="collapsed")
-    gos = sg.gostergeler(veri, s, ar_df).set_index("donem")
-    past, fut = gos.loc["Geçmiş 2 yıl"], gos.loc["Gelecek 2 yıl"]
-    c = st.columns(5)
-    c[0].metric("Planned maintenance, next 2 years", n0(fut["planli_bakim"]), f'past 2 years: {n0(past["planli_bakim"])}', delta_color="off")
-    c[1].metric("Simulated failures", n0(fut["ariza"]), f'past 2 years: {n0(past["ariza"])}', delta_color="off")
-    c[2].metric("Man-hours", n0(fut["adam_saat"]), f'past 2 years: {n0(past["adam_saat"])}', delta_color="off")
-    c[3].metric("Cost (TL)", n0(fut["maliyet_tl"]), f'past 2 years: {n0(past["maliyet_tl"])}', delta_color="off")
-    c[4].metric("Availability", f'{fut["kullanilabilirlik"] * 100:.2f} %', f'past 2 years: {past["kullanilabilirlik"] * 100:.2f} %',
-                delta_color="off")
-    st.caption(f'Monte Carlo ({ar_mc["n"]} runs, next 2 years): mean {ar_mc["ort"]:.1f} failures, 90 % of runs between '
-               f'{ar_mc["p5"]:.0f} and {ar_mc["p95"]:.0f}, mean failure cost {n0(ar_mc["ort_maliyet_tl"])} TL.')
+        st.markdown("**Time**")
+        speed = st.select_slider("Play speed", options=["Slow", "Normal", "Fast"], value="Normal")
+        mi = st.select_slider("Month", options=list(range(len(months))), value=len(months) // 2, key="sim_month",
+                              format_func=lambda i: months[i])
+        play = st.button("▶ Play from the start", type="primary")
+    delay = {"Slow": 0.6, "Normal": 0.3, "Fast": 0.1}[speed]
 
-    a = s["aylik"].set_index("ay")
-    left, right = st.columns(2)
-    with left:
-        st.markdown("##### Maintenance events per month, by tier")
-        st.bar_chart(a[["A", "B", "C", "D"]].rename(columns=lambda x: f"Tier {x}"), color=TIER_COLORS, height=300)
-    with right:
-        st.markdown("##### Technician load (1.0 = full capacity)")
-        st.line_chart(a[["mek_doluluk", "elek_doluluk"]].rename(columns={"mek_doluluk": "Mechanical", "elek_doluluk": "Electronic"}),
-                      height=300)
-    left, right = st.columns(2)
-    with left:
-        st.markdown("##### Cumulative planned maintenance cost (TL)")
-        st.line_chart(a[["kumulatif_maliyet_tl"]].rename(columns={"kumulatif_maliyet_tl": "Cumulative cost"}), height=260)
-    with right:
-        st.markdown("##### Simulated failures per month")
-        fm = ar_df.groupby("ay").size().reindex(months, fill_value=0)
-        st.bar_chart(fm.rename("Failures"), color="#222222", height=260)
+    cards, charts, month_box = st.empty(), st.empty(), st.empty()
 
-    m = months[mi]
-    row = a.loc[m]
-    st.markdown(f"##### {m}: maintenance events")
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Events this month", int(row["toplam"]))
-    k2.metric("Mechanical load", f'{row["mek_doluluk"] * 100:.0f} %')
-    k3.metric("Electronic load", f'{row["elek_doluluk"] * 100:.0f} %')
-    k4.metric("Cost this month (TL)", n0(row["maliyet_tl"]))
-    ev = s["olaylar"][s["olaylar"]["ay"] == m]
-    ev_out = ev.assign(tarih=ev["tarih"].apply(dstr))[["tarih", "kod", "model", "merkez", "kademe", "mek_saat", "elek_saat", "maliyet_tl"]]
-    ev_out["donem"] = ev["donem"].map(lambda x: "Record" if str(x).startswith("Geç") else "Plan")
-    ev_out.columns = ["Date", "Device", "Model", "Center", "Tier", "Mech. man-hours", "Elec. man-hours", "Cost (TL)", "Period"]
-    show(ev_out)
+    def draw(i):
+        upto = months[: i + 1]
+        n_c, n_f = int(cnt[upto].sum()), int(fail_cnt[upto].sum())
+        h_c, c_c = float(hrs[upto].sum()), float(cost[upto].sum())
+        days = (pd.Period(months[i], "M").end_time.date() - pd.Period(months[0], "M").start_time.date()).days + 1
+        avail = 1 - float(down[upto].sum()) / (n_dev * days * 24)
+        with cards.container():
+            st.markdown(f"##### Up to {months[i]}")
+            c = st.columns(5)
+            c[0].metric("Planned maintenance", n0(n_c), f"+{int(cnt[months[i]])} this month", delta_color="off")
+            c[1].metric("Simulated failures", n0(n_f), f"+{int(fail_cnt[months[i]])} this month", delta_color="off")
+            c[2].metric("Man-hours", n0(h_c), f"+{n0(hrs[months[i]])} this month", delta_color="off")
+            c[3].metric("Cost (TL)", n0(c_c), f"+{n0(cost[months[i]])} this month", delta_color="off")
+            c[4].metric("Availability", f"{avail * 100:.2f} %")
+        mask = pd.Series([j <= i for j in range(len(months))], index=months)
+        with charts.container():
+            l, r = st.columns(2)
+            with l:
+                st.markdown("##### Maintenance events per month, by tier")
+                st.bar_chart(tiers.where(mask, 0), color=TIER_COLORS, height=260)
+            with r:
+                st.markdown("##### Man-hours per month (maintenance and failures)")
+                st.bar_chart(hrs.where(mask, 0).rename("Man-hours"), color="#257DE0", height=260)
+            l, r = st.columns(2)
+            with l:
+                st.markdown("##### Cumulative cost (TL)")
+                st.line_chart(cost.cumsum().where(mask).rename("Cumulative cost"), height=240)
+            with r:
+                st.markdown("##### Simulated failures per month")
+                st.bar_chart(fail_cnt.where(mask, 0).rename("Failures"), color="#222222", height=240)
+        with month_box.container():
+            st.markdown(f"##### {months[i]}: maintenance events")
+            e = ev[ev["ay"] == months[i]]
+            out = e.assign(tarih=e["tarih"].apply(dstr))[["tarih", "kod", "model", "merkez", "kademe", "mek_saat",
+                                                        "elek_saat", "maliyet_tl"]].copy()
+            out["merkez"] = out["merkez"].map(center_label)
+            out["period"] = e["donem"].map(lambda x: "Record" if str(x).startswith("Geç") else "Plan")
+            out.columns = ["Date", "Device", "Model", "Center", "Tier", "Mech. man-hours", "Elec. man-hours", "Cost (TL)", "Period"]
+            show(out)
 
-    with st.expander("Yearly summary"):
-        yy = s["yillik"].round(3).copy()
-        yy["donem"] = yy["donem"].map(lambda x: "Record" if str(x).startswith("Geç") else "Plan")
-        yy = yy.rename(columns={"yil": "Year", "donem": "Period", "toplam": "Total", "mek_yuk": "Mechanical load (h)",
-                                "elek_yuk": "Electronic load (h)", "maliyet_tl": "Cost (TL)",
-                                "tepe_mek_doluluk": "Peak mechanical load", "tepe_elek_doluluk": "Peak electronic load"})
-        show(yy)
+    if play:
+        for i in range(len(months)):
+            draw(i)
+            time.sleep(delay)
+    else:
+        draw(mi)
+
+    st.markdown("##### Summary by period")
+    rows = []
+    for label, d_o, d_a in (("Records 2025-2026", "Geçmiş (kayıt)", "Geçmiş (simüle)"),
+                            ("Plan 2027-2028", "Gelecek (plan)", "Gelecek (simüle)")):
+        p, a_ = ev[ev["donem"] == d_o], ar[ar["donem"] == d_a]
+        dwn = p["sure_saat"].sum() + a_["durus_saat"].sum()
+        rows.append({"Period": label, "Planned maintenance": len(p), "Simulated failures": len(a_),
+                     "Man-hours": round(p["hours"].sum() + a_["hours"].sum()),
+                     "Cost (TL)": round(p["maliyet_tl"].sum() + a_["maliyet_tl"].sum()),
+                     "Availability (%)": round((1 - dwn / (n_dev * 730 * 24)) * 100, 2)})
+    show(pd.DataFrame(rows))
+    st.caption(f'Across {ar_mc["n"]} random runs (whole fleet, next 2 years): mean {ar_mc["ort"]:.1f} failures, '
+               f'90 % of runs between {ar_mc["p5"]:.0f} and {ar_mc["p95"]:.0f}.')
+
+    if not case:
+        with st.expander("Scenario comparison"):
+            cmp_ = sim.senaryo_karsilastir(v)
+            show(pd.DataFrame({"Scenario": cmp_["senaryo"].map(lambda k: SCENARIOS.get(k, k)),
+                               "Maintenance events (2027-2028)": cmp_["bakim_sayisi"], "Cost (TL)": cmp_["maliyet_tl"]}))
     with st.expander("Simulated failure events"):
-        fe = ar_df.assign(tarih=ar_df["tarih"].apply(dstr))[["tarih", "kod", "model", "merkez", "maliyet_tl", "adam_saat", "durus_saat"]]
+        fe = ar.assign(tarih=ar["tarih"].apply(dstr))[["tarih", "kod", "model", "merkez", "maliyet_tl", "adam_saat", "durus_saat"]].copy()
+        fe["merkez"] = fe["merkez"].map(center_label)
         fe.columns = ["Date", "Device", "Model", "Center", "Cost (TL)", "Man-hours", "Downtime (h)"]
         show(fe)
-    out = {"Indicators": gos.reset_index(), "Monthly": s["aylik"],
-           "Maintenance events": s["olaylar"].assign(tarih=s["olaylar"]["tarih"].dt.date),
-           "Failures": ar_df.assign(tarih=ar_df["tarih"].dt.date)}
-    st.download_button("Download simulation as Excel", excel_bytes(out), "maintenance_simulation.xlsx", EXCEL_MIME)
+    sheets = {"Monthly": pd.DataFrame({"Month": months, "Maintenance events": cnt.values, "Failures": fail_cnt.values,
+                                       "Man-hours": hrs.values, "Cost (TL)": cost.values}),
+              "Maintenance events": ev[["tarih", "kod", "model", "merkez", "kademe", "mek_saat", "elek_saat", "maliyet_tl"]]
+              .assign(tarih=ev["tarih"].dt.date).rename(columns={
+                  "tarih": "Date", "kod": "Device", "model": "Model", "merkez": "Center", "kademe": "Tier",
+                  "mek_saat": "Mech. man-hours", "elek_saat": "Elec. man-hours", "maliyet_tl": "Cost (TL)"}),
+              "Failures": fe}
+    st.download_button("Download simulation as Excel", excel_bytes(sheets), "maintenance_simulation.xlsx", EXCEL_MIME)
 
 
-# ------------------------------------------------------------------ 9. Hospital case
-def page_case():
-    page_header("Hospital Case: Gülhane Training Hospital", "Real device list of the dialysis unit, compared with the manufacturer rule")
-    try:
-        gd = gv.yukle()
-    except Exception as err:
-        st.error(f"Hospital sheet could not be read: {err}")
-        return
-    with st.sidebar:
-        st.markdown("**View**")
-        view = st.radio("View", ["Device list", "Manufacturer rule vs hospital practice", "Capacity with a standby device",
-                                 "Replacement signal", "Patient routing", "Active failure", "Hospital cycles"],
-                        label_visibility="collapsed")
+# ------------------------------------------------------------------ Gülhane: hospital-specific views
+def en_cell(x):
+    s = str(x)
+    if s in ("nan", "None", "<NA>"):
+        return "-"
+    return s.replace("bilinmiyor", "unknown").replace("sonraki", "next")
+
+
+def view_device_list():
+    v = get_veri(True)
+    page_header("Real Device List", "The 22 dialysis devices of the unit, with the program's synthetic hour counters", True)
+    gd = gv.yukle()
     oz = gv.ozet(gd)
-    if view == "Device list":
-        c = st.columns(4)
-        c[0].metric("Devices", oz["cihaz"])
-        c[1].metric("Average age (2026)", f'{oz["ortalama_yas"]:.1f}')
-        c[2].metric("Older than 8 years", oz["yas_8_ustu"])
-        c[3].metric("Annual maintenance", "December")
-        left, right = st.columns(2)
-        left.markdown("##### Devices by estimated arrival year")
-        left.bar_chart(pd.Series(oz["yil_dagilimi"]).rename("Devices"), height=260)
-        right.markdown("##### Devices by model")
-        right.bar_chart(pd.Series(oz["model_dagilimi"]).rename("Devices"), height=260)
-        cols = [c for c in ["sira", "seri_no", "kunye_no", "marka_model", "gelis_yili_tahmin", "yas_2026", "tahmin_guveni",
-                            "saat_sayaci"] if c in gd.columns]
-        d = gd[cols].copy()
-        if "tahmin_guveni" in d:
-            d["tahmin_guveni"] = d["tahmin_guveni"].map(lambda x: CONFIDENCE.get(x, x))
-        d = d.rename(columns={"sira": "No.", "seri_no": "Serial number", "kunye_no": "Registry number", "marka_model": "Model",
-                              "gelis_yili_tahmin": "Estimated arrival year", "yas_2026": "Age (2026)",
-                              "tahmin_guveni": "Estimate confidence", "saat_sayaci": "Hour counter"})
-        show(d)
-
-    elif view == "Manufacturer rule vs hospital practice":
-        with st.sidebar:
-            hours = st.number_input("In-house maintenance (hours/device)", min_value=1.0, max_value=16.0, value=4.5, step=0.5)
-            days = st.number_input("In-house interval (days)", min_value=90, max_value=1095, value=365, step=30)
-        kk = gv.kural_karsilastir(veri, gd, hours, int(days))
-        c1, c2 = st.columns(2)
-        c1.metric("Manufacturer rule, man-hours/year", n0(kk["uretici_adam_saat_yil"].sum()))
-        c2.metric("Hospital practice, man-hours/year", n0(kk["hastane_adam_saat_yil"].sum()))
-        show(kk.rename(columns={"profil": "Profile", "cihaz": "Devices", "uretici_kademe": "Manufacturer tier",
-                                "uretici_aralik_gun": "Manufacturer interval (days)", "uretici_bakim_yil": "Manufacturer events/year",
-                                "uretici_adam_saat_yil": "Manufacturer man-hours/year", "hastane_aralik_gun": "Hospital interval (days)",
-                                "hastane_bakim_yil": "Hospital events/year", "hastane_adam_saat_yil": "Hospital man-hours/year"}))
-
-    elif view == "Capacity with a standby device":
-        with st.sidebar:
-            patients = st.slider("Patients per day", 15, 50, 32)
-            sessions = st.number_input("Patients per device per day", min_value=1, max_value=4, value=2)
-            standby = st.number_input("Standby devices", min_value=0, max_value=5, value=1)
-        active = len(gd) - int(standby)
-        cap = active * int(sessions)
-        during = max(0, active - 1) * int(sessions) if standby == 0 else cap
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Daily capacity (patients)", cap)
-        c2.metric("Utilization", f"{patients / cap * 100:.0f} %" if cap else "-")
-        c3.metric("Utilization while one device is in maintenance", f"{patients / during * 100:.0f} %" if during else "-",
-                  "standby covers" if standby else "no standby", delta_color="off")
-
-    elif view == "Replacement signal":
-        ys = gv.yenileme_sinyali(veri, gd).copy()
-        ys["karar"] = ys["karar"].map(lambda x: DECISION.get(x, x))
-        ys["tetik"] = ys["tetik"].map(lambda x: TRIGGER.get(x, x))
-        c1, c2 = st.columns(2)
-        c1.metric("Devices evaluated", len(ys))
-        c2.metric("Replacement recommended", int((ys["karar"] == "Replacement recommended").sum()))
-        show(ys.rename(columns={"seri_no": "Serial number", "marka_model": "Model", "gelis_yili": "Arrival year", "yas": "Age",
-                                "tetik": "Trigger", "karar": "Decision"}))
-
-    elif view == "Patient routing":
-        with st.sidebar:
-            n_pat = st.slider("Patients per day", 23, 40, 36)
-            devices = st.multiselect("Devices in maintenance", list(range(1, 23)), default=[3, 8])
-            block = st.selectbox("Maintenance block", ["First shift", "Second shift", "Full day"])
-            hours = st.number_input("Maintenance duration (hours)", min_value=1.0, max_value=12.0, value=4.5, step=0.5)
-            use_standby = st.checkbox("Standby device available", value=True)
-        start = {"First shift": hy.VARDIYA_BAS[0], "Second shift": hy.VARDIYA_BAS[1], "Full day": hy.VARDIYA_BAS[0]}[block]
-        dur = hours if block != "Full day" else max(hours, 12.0)
-        try:
-            r = hy.yerlestir(n_pat, {int(d): (start, dur) for d in devices}, yedek_no=hy.YEDEK_NO if use_standby else None)
-        except ValueError as err:
-            st.error(str(err))
-            return
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Patients per day", n_pat)
-        c2.metric("Devices in maintenance", len(devices))
-        c3.metric("Patients rerouted", len(r["yonlendirme"]))
-        st.image(hy.ciz(r, f"Daily device schedule: {n_pat} patients, {len(devices)} devices in maintenance"),
-                 use_container_width=True)
-        if r["sorun"]:
-            st.error(f'{len(r["sorun"])} patients could not be placed: ' + ", ".join(f'H{x["hasta"]:02d}' for x in r["sorun"]))
-        left, right = st.columns(2)
-        yt = hy.yonlendirme_tablosu(r).rename(columns={"Asıl cihaz": "Original device", "Yeni cihaz": "New device",
-                                                       "Vardiya": "Shift", "Hasta": "Patient"})
-        if "Not" in yt:
-            yt["Not"] = yt["Not"].map(lambda x: str(x).replace("yedek cihaza", "to standby device")
-                                      .replace("boş yeri olan cihaza", "to a device with free capacity")
-                                      .replace("vardiya değişti", "shift changed"))
-            yt = yt.rename(columns={"Not": "Note"})
-        left.markdown("##### Rerouted patients")
-        left.dataframe(yt, hide_index=True, use_container_width=True)
-        bt = hy.bos_saat_tablosu(r).rename(columns={"Cihaz": "Device", "Bakım": "Maintenance", "Boşa çıkış": "Free from",
-                                                    "Yüklenen hasta": "Patients taken"})
-        right.markdown("##### When each device becomes free")
-        right.dataframe(bt, hide_index=True, use_container_width=True)
-
-    elif view == "Active failure":
-        with st.sidebar:
-            n_pat = st.slider("Patients per day", 23, 40, 36)
-            dev = st.selectbox("Failed device", list(range(1, 23)))
-            hour = st.slider("Failure time (hour of day)", 7.5, 17.0, 9.0, 0.5)
-            band = st.selectbox("Part price band", list(range(4)), format_func=lambda b: BANDS[b])
-            use_standby = st.checkbox("Standby device available", value=True)
-        pl = pm.parca_listesi()
-        eur = float(pl[pl["bant"] == band]["fiyat_eur"].mean())
-        cost, man, down = pm.arizada_maliyet(eur, band)
-        try:
-            r = hy.yerlestir(n_pat, {dev: (hour, max(down, 4.0))}, yedek_no=hy.YEDEK_NO if use_standby else None)
-        except ValueError as err:
-            st.error(str(err))
-            return
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Patients rerouted", len(r["yonlendirme"]))
-        c2.metric("Repair cost (TL)", n0(cost))
-        c3.metric("Downtime (h)", f"{down:.0f}")
-        st.image(hy.ciz(r, f"Active failure: device {dev}, {hy._sa(hour)}"), use_container_width=True)
-
-    else:
-        rows = pd.DataFrame(tk.DONGU)
-        rows["gorev"] = rows["gorev"].map(lambda x: CYCLE.get(x, x))
-        for col in ["katman", "periyot", "ay", "yapan"]:
-            rows[col] = rows[col].map(lambda x: CYCLE_VALUES.get(x, x))
-        rows = rows.rename(columns={"gorev": "Task", "katman": "Layer", "periyot": "Period", "ay": "Month",
-                                    "sure_saat": "Duration (h/device)", "yapan": "Performed by"}).drop(columns=["dayanak"], errors="ignore")
-        sy = tk.seans_yuku(len(gd))
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Sessions per device per month", f'{sy["seans_cihaz_ay"]:.0f}')
-        c2.metric("Disinfection (h/device/month)", f'{sy["dez_saat_cihaz_ay"]:.0f}')
-        c3.metric("Disinfection, whole unit (h/month)", f'{sy["dez_saat_unite_ay"]:.0f}')
-        show(rows)
-        cyc = tk.dongu_takvimi(len(gd))
-        cyc["ay"] = cyc["ay"].map(lambda x: MONTHS.get(x, x))
-        st.markdown("##### Hospital in-house maintenance load (man-hours per month)")
-        st.bar_chart(cyc.set_index("ay")["hastane_adam_saat"].rename("Man-hours"), height=280)
+    c = st.columns(4)
+    c[0].metric("Devices", oz["cihaz"])
+    c[1].metric("Average age (2026)", f'{oz["ortalama_yas"]:.1f}')
+    c[2].metric("Older than 8 years", oz["yas_8_ustu"])
+    c[3].metric("Annual in-house maintenance", "December")
+    left, right = st.columns(2)
+    left.markdown("##### Devices by estimated arrival year")
+    left.bar_chart(pd.Series(oz["yil_dagilimi"]).rename("Devices"), height=260)
+    right.markdown("##### Devices by model")
+    right.bar_chart(pd.Series({str(k).replace("model doğrulanmadı", "model not verified"): n
+                               for k, n in oz["model_dagilimi"].items()}).rename("Devices"), height=260)
+    t = gz.cihaz_tablosu(v)
+    d = pd.DataFrame({
+        "No.": t["sira"].astype(int), "Program code": t["kod"], "Serial number": t["seri_no"].map(en_cell),
+        "Registry number": t["kunye_no"].map(en_cell),
+        "Model": t["marka_model"].map(lambda x: str(x).replace("model doğrulanmadı", "model not verified")),
+        "Estimated arrival year": t["gelis_yili_tahmin"], "Age (2026)": t["yas_2026"],
+        "Estimate confidence": t["tahmin_guveni"].map(lambda x: CONFIDENCE.get(x, "-")),
+        "Hand-noted maintenance date": t["elle_bakim_notu"].map(en_cell),
+        "Calibration label": t["kalibrasyon_etiketi"].map(en_cell),
+        "Hour counter (synthetic)": [v.cihaz.loc[k, "saat_sayaci"] for k in t["kod"]]})
+    show(d)
 
 
-# ------------------------------------------------------------------ 10. Parts and prices
-def page_parts():
-    page_header("Parts and Prices", "Spare part price list grouped by price band, and the expected cost of one failure")
+def view_manufacturer_vs_hospital():
+    v = get_veri(True)
+    page_header("Manufacturer Rule vs Hospital Practice",
+                "Man-hours per year of the manufacturer's tiered rule compared with one in-house maintenance a year", True)
+    gd = gv.yukle()
     with st.sidebar:
         st.markdown("**Inputs**")
-        fx = st.number_input("Exchange rate (TL/EUR)", min_value=1.0, value=float(pm.KUR), step=0.5)
-        labor = st.number_input("Labor rate (TL/man-hour)", min_value=0.0, value=float(pm.ISCILIK_UCRET), step=50.0)
-    pl = pm.parca_listesi()
-    exp = pm.beklenen_maliyet(pl, fx, ucret=labor)
+        hours = st.number_input("In-house maintenance (hours/device)", min_value=1.0, max_value=16.0, value=4.5, step=0.5)
+        days = st.number_input("In-house interval (days)", min_value=90, max_value=1095, value=365, step=30)
+    kk = gv.kural_karsilastir(v, gd, hours, int(days))
+    c1, c2 = st.columns(2)
+    c1.metric("Manufacturer rule, man-hours/year", n0(kk["uretici_adam_saat_yil"].sum()))
+    c2.metric("Hospital practice, man-hours/year", n0(kk["hastane_adam_saat_yil"].sum()))
+    show(kk.rename(columns={"profil": "Profile", "cihaz": "Devices", "uretici_kademe": "Manufacturer tiers",
+                            "uretici_aralik_gun": "Longest interval (days)", "uretici_bakim_yil": "Manufacturer events/year",
+                            "uretici_adam_saat_yil": "Manufacturer man-hours/year", "hastane_aralik_gun": "Hospital interval (days)",
+                            "hastane_bakim_yil": "Hospital events/year", "hastane_adam_saat_yil": "Hospital man-hours/year"}))
+
+
+def view_patient_routing():
+    page_header("Patient Routing", "Where the day's patients move when devices go into maintenance", True)
+    with st.sidebar:
+        st.markdown("**Inputs**")
+        n_pat = st.slider("Patients per day", 23, 40, 36)
+        devices = st.multiselect("Devices in maintenance", list(range(1, 23)), default=[3, 8])
+        block = st.selectbox("Maintenance block", ["First shift", "Second shift", "Full day"])
+        hours = st.number_input("Maintenance duration (hours)", min_value=1.0, max_value=12.0, value=4.5, step=0.5)
+        use_standby = st.checkbox("Standby device available", value=True)
+    start = {"First shift": hy.VARDIYA_BAS[0], "Second shift": hy.VARDIYA_BAS[1], "Full day": hy.VARDIYA_BAS[0]}[block]
+    dur = hours if block != "Full day" else max(hours, 12.0)
+    try:
+        r = hy.yerlestir(n_pat, {int(d): (start, dur) for d in devices}, yedek_no=hy.YEDEK_NO if use_standby else None)
+    except ValueError:
+        st.error("Too many patients for the active devices. Reduce the patient count or add the standby device.")
+        return
     c1, c2, c3 = st.columns(3)
-    c1.metric("Parts in list", len(pl))
-    c2.metric("Highest price (€)", n0(pl["fiyat_eur"].max()))
-    c3.metric("Expected cost per failure (TL)", n0(exp))
-    q = pl.assign(fiyat_tl=(pl["fiyat_eur"] * fx).round(0), bant=pl["bant"].map(lambda b: BANDS[b]),
-                  grup=pl["grup"].map(lambda g: PART_GROUP.get(g, g)))
-    left, right = st.columns([3, 2])
-    with left:
-        st.markdown("##### Price list")
-        show(q[["kod", "ad", "grup", "fiyat_eur", "fiyat_tl", "bant"]].rename(columns={
-            "kod": "Code", "ad": "Part", "grup": "Group", "fiyat_eur": "Price (€)", "fiyat_tl": "Price (TL)", "bant": "Band"}))
-    with right:
-        st.markdown("##### Band summary")
-        bo = pm.bant_ozeti(pl, fx, ucret=labor).copy()
-        bo["Bant"] = BANDS[: len(bo)]
-        show(bo.rename(columns={"Bant": "Band", "Kalem": "Parts", "Ort. parça (€)": "Avg. part (€)", "Ağırlık": "Weight",
-                                "İşçilik (adam-saat)": "Labor (man-hours)", "Duruş (saat)": "Downtime (h)",
-                                "Arıza maliyeti (TL)": "Failure cost (TL)"})[
-            ["Band", "Parts", "Avg. part (€)", "Weight", "Labor (man-hours)", "Downtime (h)", "Failure cost (TL)"]])
-    st.markdown("##### Price by part (€)")
-    st.bar_chart(pl.set_index("ad")["fiyat_eur"].sort_values(ascending=False).rename("Price (€)"), height=320)
+    c1.metric("Patients per day", n_pat)
+    c2.metric("Devices in maintenance", len(devices))
+    c3.metric("Patients rerouted", len(r["yonlendirme"]))
+    st.image(hy.ciz(r, f"Daily device schedule: {n_pat} patients, {len(devices)} devices in maintenance"),
+             use_container_width=True)
+    if r["sorun"]:
+        st.error(f'{len(r["sorun"])} patients could not be placed: ' + ", ".join(f'H{x["hasta"]:02d}' for x in r["sorun"]))
+    left, right = st.columns(2)
+    yt = hy.yonlendirme_tablosu(r).rename(columns={"Asıl cihaz": "Original device", "Yeni cihaz": "New device",
+                                                   "Vardiya": "Shift", "Hasta": "Patient"})
+    if "Not" in yt:
+        yt["Not"] = yt["Not"].map(lambda x: str(x).replace("yedek cihaza", "to standby device")
+                                  .replace("boş yeri olan cihaza", "to a device with free capacity")
+                                  .replace("vardiya değişti", "shift changed"))
+        yt = yt.rename(columns={"Not": "Note"})
+    left.markdown("##### Rerouted patients")
+    left.dataframe(yt, hide_index=True, use_container_width=True)
+    bt = hy.bos_saat_tablosu(r).rename(columns={"Cihaz": "Device", "Bakım": "Maintenance", "Boşa çıkış": "Free from",
+                                                "Yüklenen hasta": "Patients taken"})
+    right.markdown("##### When each device becomes free")
+    right.dataframe(bt, hide_index=True, use_container_width=True)
 
 
-PAGES = {"Device lookup": page_lookup, "Date and hours check": page_dates, "Maintenance tracking": page_tracking,
-         "Schedule by device type": page_type, "Scenarios": page_scenarios, "Replacement analysis": page_replacement,
-         "Capacity": page_capacity, "Simulation 2025-2028": page_simulation, "Hospital case": page_case,
-         "Parts and prices": page_parts}
+def view_active_failure():
+    page_header("Active Failure", "A device stops during the day: where the patients go and what the repair costs", True)
+    with st.sidebar:
+        st.markdown("**Inputs**")
+        n_pat = st.slider("Patients per day", 23, 40, 36)
+        dev = st.selectbox("Failed device", list(range(1, 23)))
+        hour = st.slider("Failure time (hour of day)", 7.5, 17.0, 9.0, 0.5)
+        band = st.selectbox("Part price band", list(range(4)), format_func=lambda b: BANDS[b])
+        use_standby = st.checkbox("Standby device available", value=True)
+    pl = pm.parca_listesi()
+    eur = float(pl[pl["bant"] == band]["fiyat_eur"].mean())
+    cost, man, down = pm.arizada_maliyet(eur, band)
+    try:
+        r = hy.yerlestir(n_pat, {dev: (hour, max(down, 4.0))}, yedek_no=hy.YEDEK_NO if use_standby else None)
+    except ValueError:
+        st.error("Too many patients for the active devices. Reduce the patient count or add the standby device.")
+        return
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Patients rerouted", len(r["yonlendirme"]))
+    c2.metric("Repair cost (TL)", n0(cost))
+    c3.metric("Downtime (h)", f"{down:.0f}")
+    st.image(hy.ciz(r, f"Active failure: device {dev}, {hy._sa(hour)}"), use_container_width=True)
 
-try:
-    PAGES[section]()
-except Exception as err:  # keep the sidebar usable if one section fails
-    st.error(f"This section could not be displayed: {err}")
-    raise
+
+def view_cycles():
+    page_header("Hospital Cycles", "Routine, hospital and manufacturer-tier tasks in one schedule", True)
+    rows = pd.DataFrame(tk.DONGU)
+    rows["gorev"] = rows["gorev"].map(lambda x: CYCLE.get(x, x))
+    for col in ["katman", "periyot", "ay", "yapan"]:
+        rows[col] = rows[col].map(lambda x: CYCLE_VALUES.get(x, x))
+    rows = rows.rename(columns={"gorev": "Task", "katman": "Layer", "periyot": "Period", "ay": "Month",
+                                "sure_saat": "Duration (h/device)", "yapan": "Performed by"}).drop(columns=["dayanak"], errors="ignore")
+    sy = tk.seans_yuku(22)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Sessions per device per month", f'{sy["seans_cihaz_ay"]:.0f}')
+    c2.metric("Disinfection (h/device/month)", f'{sy["dez_saat_cihaz_ay"]:.0f}')
+    c3.metric("Disinfection, whole unit (h/month)", f'{sy["dez_saat_unite_ay"]:.0f}')
+    show(rows)
+    cyc = tk.dongu_takvimi(22)
+    cyc["ay"] = cyc["ay"].map(lambda x: MONTHS.get(x, x))
+    st.markdown("##### Hospital in-house maintenance load (man-hours per month)")
+    st.bar_chart(cyc.set_index("ay")["hastane_adam_saat"].rename("Man-hours"), height=280)
+
+
+CASE_PAGES = {"Device lookup": lambda: page_lookup(True), "Maintenance tracking": lambda: page_tracking(True),
+              "Replacement analysis": lambda: page_replacement(True), "Simulation 2025-2028": lambda: page_simulation(True),
+              "Real device list": view_device_list, "Patient routing": view_patient_routing,
+              "Active failure": view_active_failure, "Hospital cycles": view_cycles,
+              "Manufacturer rule vs hospital practice": view_manufacturer_vs_hospital}
+
+PAGES = {"Registered device lookup": lambda: page_lookup(False), "Due-date calculator": page_calculator,
+         "Maintenance tracking": lambda: page_tracking(False), "Replacement analysis": lambda: page_replacement(False),
+         "Simulation 2025-2028": lambda: page_simulation(False), "Gülhane case study": lambda: CASE_PAGES[case_view]()}
+
+PAGES[section]()

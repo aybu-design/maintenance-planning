@@ -37,6 +37,7 @@ Gambro/Baxter AK 200 S / AK 95 / AK 98, Nipro Surdial 55Plus.
 | `akis_semalari.py` | Raporun akış şemaları (işlev adlarını taşır): `python akis_semalari.py cikti_klasoru` |
 | `gulhane_vaka_ekle.py`, `gulhane_vaka.py` | Hastane vakası sayfalarını Excel'e ekler; okur ve özetler |
 | `simulasyon.py`, `simulasyon_sekiller.py`, `senaryo_calistir.py` | 48 aylık simülasyon, şekiller ve video; senaryo çıktıları |
+| `gulhane_veri.py` | Gülhane vakası için 22 gerçek cihazdan Veri nesnesi kurar (yapay geçmiş, sabit tohum) |
 | `app.py` | Streamlit arayüzü (kesin araç değildir; mantık `bakim_planlayici.py` içindedir) |
 
 ## Kullanım
@@ -97,10 +98,17 @@ Veriler yapaydır; geçmiş kayıtlar da örnek vakanın kayıtlarıdır.
 - Seri ve künye numaraları teyit edilmiştir. Modeller 2026 yıllık bakım formundan alındı (formda olmayan 6 cihazın modeli tahmindir). Geliş yılları DOĞRULANMAMIŞ tahmindir; sayfada işaretlidir. 3XKAQ937'nin listeyle ilişkisi doğrulanmadı.
 - Okuma ve özet: `python gulhane_vaka.py`. Ekleme betiği: `gulhane_vaka_ekle.py`.
 
-## Arayüz sekmeleri (10)
-Merkez → cihaz; Tarih + saat → bakım; Takip ve arıza; Tip → bakım takvimi; Senaryolar; Yenileme analizi; Kapasite; Simülasyon 2025-2028; Hastane vakası (Gülhane); Parça ve fiyat.
+## Arayüz bölümleri (6)
 
-## Çalıştırma
+Arayüz İngilizcedir. Soldaki menüden bölüm seçilir, girdiler solda, sonuçlar sağdadır.
+
+1. Registered device lookup: kayıtlı 70 cihazdan biri; sıradaki bakım, yapılacak işler listesi, geçmiş, yenileme kontrolü.
+2. Due-date calculator: kayıtsız bir cihaz için tip, saat sayacı ve son bakımdan hangi kademenin ne zaman geldiğini hesaplar.
+3. Maintenance tracking: takip listesi, bakım tamamlandı girişi, arıza bildirimi.
+4. Replacement analysis: sürdür (E) ile yenile (Y) karşılaştırması.
+5. Simulation 2025-2028: oynat düğmeli aylık simülasyon, cihaz tipi seçimi, rastgele arıza ayarları.
+6. Gülhane case study: ilk dört ekran gerçek 22 cihazla çalışır (`gulhane_veri.py`); ayrıca cihaz listesi, hasta yönlendirme, aktif arıza, hastane döngüleri, üretici kuralı ve hastane uygulaması. Cihaz listesi ve kullanım gerçektir; geçmiş bakım kayıtları, saat sayaçları ve arızalar yapaydır, sonraki iki yıl simülasyondur.
+
 Yerel: `pip install -r requirements.txt`, sonra `streamlit run app.py` (tarayıcıda açılır).
 Çevrimiçi bağlantı için klasörü bir GitHub deposuna yükleyip Streamlit Community Cloud'da `app.py` dosyasını yayımlamak gerekir.
 

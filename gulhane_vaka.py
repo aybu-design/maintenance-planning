@@ -24,6 +24,7 @@ def ozet(d: pd.DataFrame, yil: int = 2026) -> dict:
     )
 
 
+YEDEK_SIRA = 15                  # cihaz üstündeki '15 YEDEK' etiketi
 PROFIL_ESLEME = {"4008": "4008S", "Dialog": "DLG-12"}     # marka-model -> bakım profili (4008 ailesi ortak profil)
 
 
