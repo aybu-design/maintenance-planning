@@ -18,6 +18,7 @@ import gulhane_vaka as gv
 TOHUM = 22
 R_GULHANE = 4.0            # cihaz başına günde genelde 2 hasta, haftada 3 seans, 6 çalışma günü
 MERKEZ = "G1"
+YEDEK_SIRA = 15            # cihaz üstündeki "15 YEDEK" etiketi
 EN_SIK_YIL = 2013          # geliş yılı bilinmeyen cihaz için en sık görülen yıl
 
 
@@ -65,7 +66,7 @@ def kur(taban: bp.Veri) -> bp.Veri:
         for t, k2, h, mek, elek, mal in dur.kayit:
             kayitlar.append((kod, t, k2, round(h, 1), mek, elek, mal))
         notu = "real device"
-        if int(satir["sira"]) == gv.YEDEK_SIRA:
+        if int(satir["sira"]) == YEDEK_SIRA:
             notu = "real device, standby (labelled 15 YEDEK)"
         cihazlar.append((kod, model, var, MERKEZ, devreye, round(saat, 1), ref - timedelta(days=int(rng.integers(2, 28))), "", notu))
     v.cihaz = pd.DataFrame(cihazlar, columns=["cihaz_kodu", "model", "varyant_id", "merkez", "devreye_alis", "saat_sayaci",

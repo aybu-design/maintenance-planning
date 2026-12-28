@@ -191,7 +191,7 @@ def page_header(title, subtitle, case=False):
 # ------------------------------------------------------------------ sidebar: sections
 SECTIONS = ["Registered device lookup", "Due-date calculator", "Maintenance tracking", "Replacement analysis",
             "Simulation 2025-2028", "Gülhane case study"]
-CASE_SHARED = ["Device lookup", "Maintenance tracking", "Replacement analysis", "Simulation 2025-2028"]
+CASE_SHARED = ["Registered device lookup", "Maintenance tracking", "Replacement analysis", "Simulation 2025-2028"]
 CASE_SPECIFIC = ["Real device list", "Patient routing", "Active failure", "Hospital cycles",
                  "Manufacturer rule vs hospital practice"]
 
@@ -210,9 +210,8 @@ st.sidebar.markdown("---")
 # ------------------------------------------------------------------ Device lookup
 def page_lookup(case=False):
     v = get_veri(case)
-    page_header("Device Lookup" if case else "Registered Device Lookup",
-                "Next maintenance, checklist and history of one device" if case
-                else "Look up any of the 70 registered devices: next maintenance, checklist and history", case)
+    page_header("Registered Device Lookup",
+                f"Look up any of the {len(v.cihaz)} registered devices: next maintenance, checklist and history", case)
     with st.sidebar:
         st.markdown("**Inputs**")
         if case:
@@ -804,7 +803,7 @@ def view_cycles():
     st.bar_chart(cyc.set_index("ay")["hastane_adam_saat"].rename("Man-hours"), height=280)
 
 
-CASE_PAGES = {"Device lookup": lambda: page_lookup(True), "Maintenance tracking": lambda: page_tracking(True),
+CASE_PAGES = {"Registered device lookup": lambda: page_lookup(True), "Maintenance tracking": lambda: page_tracking(True),
               "Replacement analysis": lambda: page_replacement(True), "Simulation 2025-2028": lambda: page_simulation(True),
               "Real device list": view_device_list, "Patient routing": view_patient_routing,
               "Active failure": view_active_failure, "Hospital cycles": view_cycles,
