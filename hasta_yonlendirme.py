@@ -98,7 +98,7 @@ def yerlestir(n_hasta: int, bakim: dict[int, tuple[float, float]] | None = None,
                 satir.append(dict(cihaz=d, tur="dezenfeksiyon", bas=b + seans, bit=b + seans + dez, etiket="", yonl=False))
         if d in bakim:
             b, s = bakim[d]
-            satir.append(dict(cihaz=d, tur="bakım", bas=b, bit=b + s, etiket="bakım", yonl=False))
+            satir.append(dict(cihaz=d, tur="bakım", bas=b, bit=b + s, etiket="maintenance", yonl=False))
     bos = {}
     for d in tum:
         bitisler = [r["bit"] for r in satir if r["cihaz"] == d]
@@ -175,10 +175,10 @@ def ciz(s: dict, baslik: str = "") -> bytes:
     for d, t in s["bos_saat"].items():
         if d in s["bakim"]:
             b, sure = s["bakim"][d]
-            ax.text(min(b + sure, EKSEN[1]) - 0.1, n - d, f"boşa çıkış {_sa(b + sure)}", fontsize=7.5, color="white",
+            ax.text(min(b + sure, EKSEN[1]) - 0.1, n - d, f"free from {_sa(b + sure)}", fontsize=7.5, color="white",
                     ha="right", va="center", fontweight="bold")
     ax.set_yticks([n - d for d in range(1, n + 1)])
-    ax.set_yticklabels([f"Cihaz {d}" + (" (yedek)" if d == s["yedek_no"] else "") for d in range(1, n + 1)], fontsize=8)
+    ax.set_yticklabels([f"Device {d}" + (" (standby)" if d == s["yedek_no"] else "") for d in range(1, n + 1)], fontsize=8)
     ax.set_xlim(*EKSEN)
     ax.set_xticks(range(int(EKSEN[0]), int(EKSEN[1]) + 1))
     ax.set_xticklabels([f"{h:02d}:00" for h in range(int(EKSEN[0]), int(EKSEN[1]) + 1)], fontsize=8)
@@ -187,9 +187,9 @@ def ciz(s: dict, baslik: str = "") -> bytes:
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
     ax.set_title(baslik or f"Günlük cihaz yerleşimi: {s['n_hasta']} hasta, {len(s['bakim'])} cihaz bakımda", fontsize=11)
-    ax.legend(handles=[Patch(color=ren["hasta"], label="hasta seansı"), Patch(color=ren["dezenfeksiyon"], label="dezenfeksiyon"),
-                       Patch(color=ren["bakım"], label="bakım"),
-                       Patch(facecolor=ren["hasta"], edgecolor="#C0392B", hatch="//", label="yönlendirilen hasta")],
+    ax.legend(handles=[Patch(color=ren["hasta"], label="patient session"), Patch(color=ren["dezenfeksiyon"], label="disinfection"),
+                       Patch(color=ren["bakım"], label="maintenance"),
+                       Patch(facecolor=ren["hasta"], edgecolor="#C0392B", hatch="//", label="rerouted patient")],
               loc="upper center", bbox_to_anchor=(0.5, -0.05), ncol=4, fontsize=8, frameon=False)
     fig.tight_layout()
     b = io.BytesIO()
