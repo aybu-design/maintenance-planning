@@ -599,8 +599,7 @@ def page_simulation(case=False):
     for col, (title, _m, _k) in zip(cols, panels):
         with col:
             st.subheader(title)
-            slots.append(dict(cards=st.empty(), charts=st.empty(), grid=st.empty()))
-    month_box = st.empty()
+            slots.append(dict(cards=st.empty(), charts=st.empty(), events=st.empty(), grid=st.empty()))
 
     def grid_for(pm_months, kind):
         e = ev[ev["donem"].str.startswith(kind)]
@@ -645,14 +644,14 @@ def page_simulation(case=False):
                     st.markdown("##### Device by month (tier letters, x = failure)")
                     st.dataframe(grid_for(pm_months, kind), hide_index=True, use_container_width=True,
                                  height=min(38 * (n_dev + 1), 520))
-        with month_box.container():
-            st.markdown(f"##### {months[i]}: maintenance events")
-            e = ev[ev["ay"] == months[i]]
-            out = e.assign(tarih=e["tarih"].apply(dstr))[["tarih", "kod", "model", "merkez", "kademe", "mek_saat",
-                                                        "elek_saat", "maliyet_tl"]].copy()
+            ep = e_all[e_all["ay"].isin(shown)]
+            out = ep.assign(tarih=ep["tarih"].apply(dstr))[["tarih", "kod", "model", "merkez", "kademe", "mek_saat",
+                                                          "elek_saat", "maliyet_tl"]].copy()
             out["merkez"] = out["merkez"].map(center_label)
             out.columns = ["Date", "Device", "Model", "Center", "Tier", "Mech. man-hours", "Elec. man-hours", "Cost (TL)"]
-            show(out)
+            with slot["events"].container():
+                st.markdown("##### Maintenance events up to " + shown[-1])
+                show(out, height=300)
 
     if play:
         for i in range(len(months)):
