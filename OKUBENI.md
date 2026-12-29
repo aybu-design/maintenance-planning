@@ -98,16 +98,17 @@ Veriler yapaydır; geçmiş kayıtlar da örnek vakanın kayıtlarıdır.
 - Seri ve künye numaraları teyit edilmiştir. Modeller 2026 yıllık bakım formundan alındı (formda olmayan 6 cihazın modeli tahmindir). Geliş yılları DOĞRULANMAMIŞ tahmindir; sayfada işaretlidir. 3XKAQ937'nin listeyle ilişkisi doğrulanmadı.
 - Okuma ve özet: `python gulhane_vaka.py`. Ekleme betiği: `gulhane_vaka_ekle.py`.
 
-## Arayüz bölümleri (6)
+## Arayüz sayfaları
 
-Arayüz İngilizcedir. Soldaki menüden bölüm seçilir, girdiler solda, sonuçlar sağdadır.
+Arayüz İngilizcedir. Soldaki menüde iki grup vardır, aralarında çizgi bulunur: GÜLHANE Maintenance Planner (gerçek 22 cihaz) ve Maintenance Planner (70 cihazlık örnek filo). Sayfa seçilince öbür gruptaki seçim kalkar.
 
-1. Registered device lookup: kayıtlı 70 cihazdan biri; sıradaki bakım, yapılacak işler listesi, geçmiş, yenileme kontrolü.
-2. Due-date calculator: kayıtsız bir cihaz için tip, saat sayacı ve son bakımdan hangi kademenin ne zaman geldiğini hesaplar.
-3. Maintenance tracking: takip listesi, bakım tamamlandı girişi, arıza bildirimi.
-4. Replacement analysis: sürdür (E) ile yenile (Y) karşılaştırması.
-5. Simulation 2025-2028: oynat düğmeli aylık simülasyon, cihaz tipi seçimi, rastgele arıza ayarları.
-6. Gülhane case study: ilk dört ekran gerçek 22 cihazla çalışır (`gulhane_veri.py`); ayrıca cihaz listesi, hasta yönlendirme, aktif arıza, hastane döngüleri, üretici kuralı ve hastane uygulaması. Cihaz listesi ve kullanım gerçektir; geçmiş bakım kayıtları, saat sayaçları ve arızalar yapaydır, sonraki iki yıl simülasyondur.
+1. Device lookup (iki grupta): bir cihazın sıradaki bakımı, yapılacak işler, A-D kademe tablosu (aralık, adam-saat, kontrol listesi), geçmiş 2 yıl kayıt ve gelecek 2 yıl plan, "Mark maintenance completed" ve "Report a failure" girişleri, bakım geçmişi Excel indirme.
+2. Simulation (iki grupta): 2025-2028 tek zaman çizelgesi (satır = cihaz, işaret = bakım, etiket A1/B2, x = arıza, 31 Aralık 2026 çizgisi, oynat düğmesi), aylık adam-saat ve kümülatif maliyet, tek cihaz simülasyonu, "up to 2026-12" ve "up to 2028-12" olay listeleri (Excel).
+3. Maintenance tracking (iki grupta): takip listesi, tamamlandı ve arıza girişleri, replacement analysis; Gülhane grubunda active failure da aynı sayfadadır.
+4. Patient routing (yalnız Gülhane): bakıma giren cihazlar için hasta yönlendirme.
+5. Due-date calculator (yalnız örnek filo): kayıtsız bir cihaz için hangi kademenin ne zaman geldiğini hesaplar.
+
+Gülhane grubunda cihazlar ve kullanım gerçektir (`gulhane_veri.py`); geçmiş bakım kayıtları, saat sayaçları ve arızalar yapaydır, sonraki iki yıl simülasyondur. Zaman çizelgesi için `plotly` gerekir (requirements.txt içinde).
 
 Yerel: `pip install -r requirements.txt`, sonra `streamlit run app.py` (tarayıcıda açılır).
 Çevrimiçi bağlantı için klasörü bir GitHub deposuna yükleyip Streamlit Community Cloud'da `app.py` dosyasını yayımlamak gerekir.
